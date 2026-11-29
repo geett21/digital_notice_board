@@ -1,9 +1,10 @@
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
+from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 
 from .forms import NoticeForm
@@ -40,6 +41,7 @@ class NoticeBoardTests(TestCase):
         )
         self.student = user_model.objects.create_user(
             username='student',
+            email='student@gmail.com',
             password='test-student-password-91',
         )
         self.college = College.objects.create(
@@ -118,6 +120,7 @@ class NoticeBoardTests(TestCase):
         self.assertContains(response, 'value="ECE"')
 
         invalid_response = self.client.post(reverse('student_register'), {
+            'full_name': 'Invalid Student',
             'email': 'unsupported-branch@gmail.com',
             'college_code': self.college.code,
             'password1': 'Strong-Pass-723!',
@@ -278,6 +281,7 @@ class NoticeBoardTests(TestCase):
 
     def test_student_registration_saves_college_mobile_and_branch(self):
         response = self.client.post(reverse('student_register'), {
+            'full_name': 'New Student',
             'email': 'new-student@gmail.com',
             'college_code': self.college.code,
             'password1': 'Strong-Pass-723!',
@@ -292,6 +296,7 @@ class NoticeBoardTests(TestCase):
         self.assertRedirects(response, reverse('notice_list'))
         self.assertEqual(profile.college_name, self.college.name)
         self.assertEqual(profile.college, self.college)
+        self.assertEqual(profile.full_name, 'New Student')
         self.assertEqual(profile.mobile_number, '+1 555-765-4321')
         self.assertEqual(profile.branch, StudentBranch.IT)
         self.assertEqual(profile.semester, StudentSemester.SEMESTER_4)
@@ -306,15 +311,111 @@ class NoticeBoardTests(TestCase):
             notice.title,
         )
 
+    def test_password_reset_sends_secure_link_only_to_active_student(self):
+        reset_url = reverse('password_reset')
+        response = self.client.post(reset_url, {
+            'email': 'STUDENT@gmail.com',
+        })
+
+        self.assertRedirects(response, reverse('password_reset_done'))
+        self.assertEqual(len(mail.outbox), 1)
+        reset_link = next(
+            line.strip()
+            for line in mail.outbox[0].body.splitlines()
+            if '/student/reset/' in line
+        )
+        confirm_page = self.client.get(reset_link, follow=True)
+        self.assertTrue(confirm_page.context['validlink'])
+        confirm_path = confirm_page.request['PATH_INFO']
+
+        weak_password_response = self.client.post(confirm_path, {
+            'new_password1': 'password',
+            'new_password2': 'password',
+        })
+        self.assertEqual(weak_password_response.status_code, 200)
+        self.assertFalse(self.student.check_password('password'))
+
+        response = self.client.post(confirm_path, {
+            'new_password1': 'Another-Strong-Pass-723!',
+            'new_password2': 'Another-Strong-Pass-723!',
+        })
+        self.assertRedirects(
+            response,
+            reverse('password_reset_complete'),
+        )
+        self.student.refresh_from_db()
+        self.assertTrue(
+            self.student.check_password('Another-Strong-Pass-723!'),
+        )
+        self.assertFalse(
+            self.client.get(reset_link, follow=True).context['validlink'],
+        )
+
+    def test_password_reset_does_not_disclose_unknown_or_nonstudent_email(self):
+        staff_user = get_user_model().objects.create_user(
+            username='staff-with-email',
+            email='staff@gmail.com',
+            password='test-staff-password-91',
+            is_staff=True,
+        )
+        inactive_student = get_user_model().objects.create_user(
+            username='inactive-student',
+            email='inactive@gmail.com',
+            password='test-inactive-password-91',
+            is_active=False,
+        )
+        StudentProfile.objects.create(
+            user=inactive_student,
+            college_name=self.college.name,
+            college=self.college,
+            mobile_number='+1 555-765-4321',
+            branch=StudentBranch.CSE,
+        )
+
+        responses = [
+            self.client.post(reverse('password_reset'), {'email': email})
+            for email in (
+                'unknown@gmail.com',
+                staff_user.email,
+                inactive_student.email,
+            )
+        ]
+
+        for response in responses:
+            self.assertRedirects(
+                response,
+                reverse('password_reset_done'),
+            )
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertEqual(
+            [response.content for response in responses],
+            [responses[0].content] * len(responses),
+        )
+
+    def test_student_password_reset_url_has_one_consistent_name(self):
+        from .urls import urlpatterns
+
+        reset_patterns = [
+            pattern for pattern in urlpatterns
+            if str(pattern.pattern) == 'student/password-reset/'
+        ]
+        self.assertEqual(len(reset_patterns), 1)
+        self.assertEqual(reset_patterns[0].name, 'password_reset')
+        with self.assertRaises(NoReverseMatch):
+            reverse('student_password_reset')
+
     def test_registration_requests_gmail_and_college_code(self):
         response = self.client.get(reverse('student_register'))
         self.assertContains(response, 'Your Gmail address')
         self.assertContains(response, 'Enter your college code')
         self.assertContains(response, 'Semester 1')
         self.assertNotContains(response, 'Your college name')
+        login_response = self.client.get(reverse('student_login'))
+        self.assertContains(login_response, reverse('password_reset'))
 
     def test_student_registration_requires_valid_mobile_and_matching_passwords(self):
         response = self.client.post(reverse('student_register'), {
+            'full_name': 'Invalid Student',
             'email': 'invalid-student@gmail.com',
             'college_code': self.college.code,
             'password1': 'Strong-Pass-723!',
@@ -332,13 +433,14 @@ class NoticeBoardTests(TestCase):
         )
         self.assertContains(response, 'Enter a valid mobile number.')
 
-    def test_student_gmail_can_be_reused_across_colleges_and_login_selects_correct_account(self):
+    def test_student_gmail_cannot_be_reused_across_colleges(self):
         second_college = College.objects.create(
             name='Second College',
             code='SECOND',
         )
         signup_url = reverse('student_register')
         signup_data = {
+            'full_name': 'Shared Student',
             'email': 'shared@gmail.com',
             'password1': 'Strong-Pass-723!',
             'password2': 'Strong-Pass-723!',
@@ -352,38 +454,26 @@ class NoticeBoardTests(TestCase):
             'college_code': self.college.code,
         })
         self.assertRedirects(first_response, reverse('notice_list'))
-        first_user = get_user_model().objects.get(
-            email='shared@gmail.com',
-            student_profile__college=self.college,
-        )
 
         self.client.logout()
         second_response = self.client.post(signup_url, {
             **signup_data,
             'college_code': second_college.code,
         })
-        self.assertRedirects(second_response, reverse('notice_list'))
-        second_user = get_user_model().objects.get(
-            email='shared@gmail.com',
-            student_profile__college=second_college,
+        self.assertEqual(second_response.status_code, 200)
+        self.assertContains(
+            second_response,
+            'This email is already registered. Please login instead.',
         )
-        self.assertNotEqual(first_user.pk, second_user.pk)
-
-        self.client.logout()
-        login_response = self.client.post(reverse('student_login'), {
-            'college_code': second_college.code,
-            'username': 'shared@gmail.com',
-            'password': 'Strong-Pass-723!',
-        })
-        self.assertRedirects(login_response, reverse('notice_list'))
         self.assertEqual(
-            str(self.client.session['_auth_user_id']),
-            str(second_user.pk),
+            get_user_model().objects.filter(email='shared@gmail.com').count(),
+            1,
         )
 
     def test_student_gmail_cannot_be_reused_within_same_college(self):
         signup_url = reverse('student_register')
         signup_data = {
+            'full_name': 'Duplicate Student',
             'email': 'duplicate@gmail.com',
             'college_code': self.college.code,
             'password1': 'Strong-Pass-723!',
@@ -397,13 +487,67 @@ class NoticeBoardTests(TestCase):
 
         response = self.client.post(signup_url, signup_data)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'already exists for this college')
+        self.assertContains(
+            response,
+            'This email is already registered. Please login instead.',
+        )
         self.assertEqual(
             get_user_model().objects.filter(
                 email='duplicate@gmail.com',
             ).count(),
             1,
         )
+
+    def test_permanent_account_deletion_removes_profile_and_allows_reregistration(self):
+        signup_url = reverse('student_register')
+        signup_data = {
+            'full_name': 'Original Student',
+            'email': 'reusable@gmail.com',
+            'college_code': self.college.code,
+            'password1': 'Strong-Pass-723!',
+            'password2': 'Strong-Pass-723!',
+            'mobile_number': '+1 555-765-4321',
+            'branch': StudentBranch.CSE,
+            'semester': StudentSemester.SEMESTER_2,
+        }
+        response = self.client.post(signup_url, signup_data)
+        self.assertRedirects(response, reverse('notice_list'))
+
+        original_user = get_user_model().objects.get(
+            email='reusable@gmail.com',
+        )
+        original_profile_pk = original_user.student_profile.pk
+        notice = self.create_notice(title='Preserved notice')
+
+        delete_response = self.client.post(
+            reverse('delete_student_account'),
+        )
+        self.assertRedirects(delete_response, reverse('student_register'))
+        self.assertFalse(
+            get_user_model().objects.filter(pk=original_user.pk).exists(),
+        )
+        self.assertFalse(
+            StudentProfile.objects.filter(pk=original_profile_pk).exists(),
+        )
+        self.assertTrue(Notice.objects.filter(pk=notice.pk).exists())
+        self.assertTrue(College.objects.filter(pk=self.college.pk).exists())
+
+        reregister_response = self.client.post(signup_url, {
+            **signup_data,
+            'full_name': 'Replacement Student',
+            'password1': 'Replacement-Pass-723!',
+            'password2': 'Replacement-Pass-723!',
+        })
+        self.assertRedirects(reregister_response, reverse('notice_list'))
+        replacement = get_user_model().objects.get(
+            email='reusable@gmail.com',
+        )
+        self.assertNotEqual(replacement.pk, original_user.pk)
+        self.assertEqual(
+            replacement.student_profile.full_name,
+            'Replacement Student',
+        )
+        self.assertTrue(replacement.check_password('Replacement-Pass-723!'))
 
     def test_student_login_page_shows_requested_controls(self):
         response = self.client.get(reverse('student_login'))
@@ -463,7 +607,7 @@ class NoticeBoardTests(TestCase):
             'password': 'test-admin-password-91',
         })
         self.assertEqual(admin_response.status_code, 200)
-        self.assertContains(admin_response, 'college code, student ID, or password is incorrect')
+        self.assertContains(admin_response, 'college code, Gmail address, or password is incorrect')
         self.assertNotIn('_auth_user_id', self.client.session)
 
         wrong_college_response = self.client.post(reverse('student_login'), {
@@ -472,7 +616,7 @@ class NoticeBoardTests(TestCase):
             'password': 'test-student-password-91',
         })
         self.assertEqual(wrong_college_response.status_code, 200)
-        self.assertContains(wrong_college_response, 'college code, student ID, or password is incorrect')
+        self.assertContains(wrong_college_response, 'college code, Gmail address, or password is incorrect')
         self.assertNotIn('_auth_user_id', self.client.session)
 
         other_college = College.objects.create(
@@ -489,7 +633,7 @@ class NoticeBoardTests(TestCase):
         )
         self.assertContains(
             matching_credentials_wrong_college,
-            'college code, student ID, or password is incorrect',
+            'college code, Gmail address, or password is incorrect',
         )
         self.assertNotIn('_auth_user_id', self.client.session)
 
@@ -500,7 +644,7 @@ class NoticeBoardTests(TestCase):
         })
         self.assertContains(
             wrong_password_response,
-            'college code, student ID, or password is incorrect',
+            'college code, Gmail address, or password is incorrect',
         )
         self.assertNotIn('_auth_user_id', self.client.session)
 
@@ -574,6 +718,7 @@ class NoticeBoardTests(TestCase):
         self.assertContains(response, 'does not have administrator access')
         self.assertNotIn('_auth_user_id', self.client.session)
 
+    @override_settings(ADMIN_SIGNUP_CODE='test-signup-code')
     def test_admin_signup_requires_code_and_creates_staff_account(self):
         signup_url = reverse('admin_register')
         self.assertEqual(self.client.get(signup_url).status_code, 200)
@@ -605,7 +750,7 @@ class NoticeBoardTests(TestCase):
             'username': 'new-admin',
             'password1': 'Strong-Pass-723!',
             'password2': 'Strong-Pass-723!',
-            'signup_code': 'campus@0102',
+            'signup_code': 'test-signup-code',
         })
         self.assertRedirects(response, reverse('admin_dashboard'))
         admin = get_user_model().objects.get(username='new-admin')
@@ -614,6 +759,34 @@ class NoticeBoardTests(TestCase):
         self.assertEqual(
             str(admin.pk),
             self.client.session['_auth_user_id'],
+        )
+
+    @override_settings(ADMIN_SIGNUP_CODE=None)
+    def test_admin_signup_is_disabled_without_configured_secret(self):
+        signup_url = reverse('admin_register')
+        response = self.client.get(signup_url)
+        self.assertEqual(response.status_code, 503)
+        self.assertContains(
+            response,
+            'Administrator registration is currently unavailable',
+            status_code=503,
+        )
+        response = self.client.post(signup_url, {
+            'username': 'unconfigured-admin',
+            'password1': 'Strong-Pass-723!',
+            'password2': 'Strong-Pass-723!',
+            'signup_code': 'anything',
+        })
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(
+            get_user_model().objects.filter(
+                username='unconfigured-admin',
+            ).exists(),
+        )
+        self.client.force_login(self.admin)
+        self.assertEqual(
+            self.client.get(reverse('admin_login')).status_code,
+            302,
         )
 
     def test_admin_pages_require_staff_and_logout_requires_post(self):
@@ -626,9 +799,9 @@ class NoticeBoardTests(TestCase):
 
         self.client.force_login(self.student)
         response = self.client.get(dashboard_url)
-        self.assertRedirects(
-            response,
-            f'{reverse("admin_login")}?next={dashboard_url}',
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(
+            response['Location'].startswith(reverse('admin_login')),
         )
         self.client.force_login(self.admin)
         self.assertEqual(

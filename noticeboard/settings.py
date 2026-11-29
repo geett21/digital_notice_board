@@ -1,16 +1,16 @@
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+import dj_database_url
 import os
 import secrets
+from django.core.exceptions import ImproperlyConfigured
 
 DEBUG = os.environ.get('DJANGO_DEBUG', 'False').lower() in {'true', '1', 'yes'}
 IS_RENDER = os.environ.get('RENDER', '').lower() == 'true'
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY')
 if not SECRET_KEY:
     if IS_RENDER:
-        from django.core.exceptions import ImproperlyConfigured
-
         raise ImproperlyConfigured(
             'Set DJANGO_SECRET_KEY in the Render environment.'
         )
@@ -92,17 +92,30 @@ TEMPLATES = [
 WSGI_APPLICATION = 'noticeboard.wsgi.application'
 
 
-# Database
-# https://docs.djangoproject.com/en/6.1/ref/settings/#databases
+# Database: preserve local SQLite unless a database URL is explicitly set.
+DATABASE_URL = os.environ.get('DATABASE_URL')
+if IS_RENDER and not DATABASE_URL:
+    raise ImproperlyConfigured(
+        'Set DATABASE_URL to the Render PostgreSQL connection string.'
+    )
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': Path(
-            os.environ.get('DATABASE_PATH') or BASE_DIR / 'db.sqlite3',
+if DATABASE_URL:
+    DATABASES = {
+        'default': dj_database_url.parse(
+            DATABASE_URL,
+            conn_max_age=600,
+            conn_health_checks=True,
         ),
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': Path(
+                os.environ.get('DATABASE_PATH') or BASE_DIR / 'db.sqlite3',
+            ),
+        }
+    }
 
 
 # Password validation
@@ -169,10 +182,7 @@ DEFAULT_FROM_EMAIL = os.environ.get(
     'DEFAULT_FROM_EMAIL',
     'Campus Notice Board <webmaster@localhost>',
 )
-ADMIN_SIGNUP_CODE = os.environ.get(
-    'ADMIN_SIGNUP_CODE',
-    'campus@0102',
-)
+ADMIN_SIGNUP_CODE = os.environ.get('ADMIN_SIGNUP_CODE', '').strip() or None
 MEDIA_URL = '/media/'
 
 MEDIA_ROOT = Path(os.environ.get('MEDIA_ROOT') or BASE_DIR / 'media')

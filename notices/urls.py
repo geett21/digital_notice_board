@@ -13,10 +13,20 @@ urlpatterns = [
     path('student/login/', views.student_login, name='student_login'),
     path('student/logout/', views.student_logout, name='student_logout'),
     path(
+        'student/delete-account/',
+        views.delete_student_account,
+        name='delete_student_account',
+    ),
+    path(
+        'student/delete-account/',
+        views.delete_student_account,
+        name='delete_account',
+    ),
+    path(
         'student/password-reset/',
         auth_views.PasswordResetView.as_view(
             form_class=StudentPasswordResetForm,
-            template_name='notices/password_reset_form.html',
+            template_name='notices/student_password_reset.html',
             email_template_name='notices/password_reset_email.txt',
             subject_template_name='notices/password_reset_subject.txt',
             success_url=reverse_lazy('password_reset_done'),
@@ -55,11 +65,6 @@ urlpatterns = [
         views.download_notice_pdf,
         name='download_notice_pdf',
     ),
-    path(
-    'student/password-reset/',
-    views.student_password_reset,
-    name='student_password_reset',
-),
 
     path('admin-login/', views.admin_login, name='admin_login'),
     path('admin-signup/', views.admin_register, name='admin_register'),

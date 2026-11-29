@@ -117,6 +117,7 @@ class StudentProfile(models.Model):
         on_delete=models.CASCADE,
         related_name='student_profile',
     )
+    full_name = models.CharField(max_length=120, blank=True, default='')
     college_name = models.CharField(max_length=180)
     college = models.ForeignKey(
         College,

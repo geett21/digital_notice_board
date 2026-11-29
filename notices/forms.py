@@ -6,6 +6,7 @@ from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.contrib.auth.forms import (
     AuthenticationForm,
+    PasswordResetForm,
     SetPasswordForm,
     UserCreationForm,
 )
@@ -135,6 +136,11 @@ class AdminRegistrationForm(UserCreationForm):
         fields = ('username',)
 
     def clean_signup_code(self):
+        if not settings.ADMIN_SIGNUP_CODE:
+            raise forms.ValidationError(
+                'Admin registration is currently unavailable. '
+                'Please contact the site administrator.'
+            )
         signup_code = self.cleaned_data['signup_code']
         if signup_code != settings.ADMIN_SIGNUP_CODE:
             raise forms.ValidationError('The admin signup code is incorrect.')
@@ -152,6 +158,16 @@ class StudentRegistrationForm(UserCreationForm):
     username = forms.CharField(
         required=False,
         widget=forms.HiddenInput,
+    )
+
+    full_name = forms.CharField(
+        label='Full Name',
+        max_length=120,
+        widget=forms.TextInput(attrs={
+            'class': 'form-control',
+            'autocomplete': 'name',
+            'placeholder': 'Your full name',
+        }),
     )
 
     college_code = forms.CharField(
@@ -212,6 +228,7 @@ class StudentRegistrationForm(UserCreationForm):
         })
         self.order_fields([
             'username',
+            'full_name',
             'email',
             'college_code',
             'branch',
@@ -250,6 +267,17 @@ class StudentRegistrationForm(UserCreationForm):
         email = self.cleaned_data['email'].strip().lower()
         if not email.endswith('@gmail.com'):
             raise forms.ValidationError('Enter a valid Gmail address.')
+
+        active_student = get_user_model()._default_manager.filter(
+            email__iexact=email,
+            is_active=True,
+            is_staff=False,
+            student_profile__isnull=False,
+        ).exists()
+        if active_student:
+            raise forms.ValidationError(
+                'This email is already registered. Please login instead.'
+            )
         return email
 
     def clean_college_code(self):
@@ -262,25 +290,30 @@ class StudentRegistrationForm(UserCreationForm):
         return code
 
     def clean(self):
-        cleaned_data = super().clean()
-        email = cleaned_data.get('email')
-        if email and self.college and get_user_model().objects.filter(
-            email__iexact=email,
-            student_profile__college=self.college,
-        ).exists():
-            self.add_error(
-                'email',
-                'An account with this Gmail address already exists for this college.',
-            )
-        return cleaned_data
+        return super().clean()
 
     @transaction.atomic
     def save(self, commit=True):
-        user = super().save(commit=commit)
+        email = self.cleaned_data['email']
+        existing_active_student = get_user_model()._default_manager.select_for_update().filter(
+            email__iexact=email,
+            is_active=True,
+            is_staff=False,
+            student_profile__isnull=False,
+        ).exists()
+        if existing_active_student:
+            raise forms.ValidationError(
+                'This email is already registered. Please login instead.'
+            )
+
+        user = super().save(commit=False)
+        user.first_name = self.cleaned_data['full_name']
 
         if commit:
+            user.save()
             StudentProfile.objects.create(
                 user=user,
+                full_name=self.cleaned_data['full_name'],
                 college_name=self.college.name,
                 college=self.college,
                 mobile_number=self.cleaned_data['mobile_number'],
@@ -413,55 +446,33 @@ class StudentLoginForm(AuthenticationForm):
             )
 
 
-class StudentPasswordResetForm(forms.Form):
-
-    username = forms.CharField(
-        label='Registration number',
-        widget=forms.TextInput(attrs={
+class StudentPasswordResetForm(PasswordResetForm):
+    email = forms.EmailField(
+        label='Registered Gmail address',
+        widget=forms.EmailInput(attrs={
             'class': 'form-control',
-            'placeholder': 'Enter your registration number',
+            'autocomplete': 'email',
+            'placeholder': 'Enter your registered Gmail address',
         }),
     )
 
-    college_code = forms.CharField(
-        label='College Code',
-        max_length=32,
-        widget=forms.TextInput(attrs={
-            'class': 'form-control',
-            'placeholder': 'Enter your college code',
-        }),
-    )
+    def clean_email(self):
+        email = self.cleaned_data['email'].strip().lower()
+        if not email.endswith('@gmail.com'):
+            raise forms.ValidationError('Enter a valid Gmail address.')
+        return email
 
-    def clean(self):
-        cleaned_data = super().clean()
-
-        username = cleaned_data.get('username')
-        college_code = cleaned_data.get('college_code', '').strip().upper()
-
-        if username and college_code:
-            user = get_user_model().objects.filter(
-                username=username,
-                is_active=True,
-                is_staff=False,
-            ).first()
-
-            college = College.objects.filter(
-                code=college_code,
-            ).first()
-
-            if (
-                user is None
-                or college is None
-                or not hasattr(user, 'student_profile')
-                or user.student_profile.college_id != college.pk
-            ):
-                raise forms.ValidationError(
-                    'Invalid registration number or college code.'
-                )
-
-            cleaned_data['user'] = user
-
-        return cleaned_data
+    def get_users(self, email):
+        active_students = get_user_model()._default_manager.filter(
+            email__iexact=email,
+            is_active=True,
+            is_staff=False,
+            student_profile__isnull=False,
+        )
+        return (
+            user for user in active_students
+            if user.has_usable_password()
+        )
 
 
 class NoticeForm(forms.ModelForm):

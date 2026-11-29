@@ -2,8 +2,8 @@
 from django.contrib import messages
 from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import user_passes_test
-from django.contrib.auth.password_validation import validate_password
-from django.core.exceptions import ValidationError
+from django.conf import settings
+from django.db import transaction
 from django.db.models import Count, OuterRef, Q, Subquery
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -16,7 +16,6 @@ from .forms import (
     AdminLoginForm,
     ContactForm,
     NoticeForm,
-    StudentPasswordResetForm,
     StudentLoginForm,
     StudentRegistrationForm,
 )
@@ -165,45 +164,6 @@ def student_login(request):
     })
 
 
-def student_password_reset(request):
-    form = StudentPasswordResetForm(request.POST or None)
-
-    if request.method == 'POST' and form.is_valid():
-        user = form.cleaned_data['user']
-
-        new_password = request.POST.get('new_password', '')
-        confirm_password = request.POST.get('confirm_password', '')
-
-        if not new_password:
-            form.add_error(None, 'Please enter a new password.')
-
-        elif new_password != confirm_password:
-            form.add_error(
-                None,
-                'The passwords do not match.',
-            )
-
-        else:
-            try:
-                validate_password(new_password, user=user)
-            except ValidationError as error:
-                form.add_error('username', error)
-            else:
-                user.set_password(new_password)
-                user.save(update_fields=['password'])
-
-                messages.success(
-                    request,
-                    'Your password has been changed successfully.',
-                )
-
-                return redirect('student_login')
-
-    return render(request, 'notices/student_password_reset.html', {
-        'form': form,
-    })
-
-
 @require_POST
 @user_passes_test(is_registered_student, login_url='student_login')
 def student_logout(request):
@@ -212,6 +172,21 @@ def student_logout(request):
     messages.success(request, 'You have been logged out.')
 
     return redirect('student_login')
+
+
+@require_POST
+@user_passes_test(is_registered_student, login_url='student_login')
+def delete_student_account(request):
+    with transaction.atomic():
+        StudentProfile.objects.filter(user=request.user).delete()
+        request.user.delete()
+
+    logout(request)
+    messages.success(
+        request,
+        'Your student account has been permanently deleted.',
+    )
+    return redirect('student_register')
 
 
 @notice_board_required
@@ -463,6 +438,14 @@ def admin_register(request):
             else 'home'
         )
         return redirect(destination)
+
+    if not settings.ADMIN_SIGNUP_CODE:
+        return render(
+            request,
+            'notices/admin_register.html',
+            {'registration_disabled': True},
+            status=503,
+        )
 
     form = AdminRegistrationForm(request.POST or None)
 

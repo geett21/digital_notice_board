@@ -1,3 +1,7 @@
+# Keep generated exports and local repository metadata out of project archives.
+/.git/
+/dist/
+
 __pycache__/
 *.py[cod]
 venv/
