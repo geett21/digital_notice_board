@@ -36,6 +36,7 @@ class NoticeBoardTests(TestCase):
         user_model = get_user_model()
         self.admin = user_model.objects.create_user(
             username='board-admin',
+            email='admin@example.com',
             password='test-admin-password-91',
             is_staff=True,
         )
@@ -704,14 +705,14 @@ class NoticeBoardTests(TestCase):
 
     def test_admin_login_authenticates_staff_and_rejects_student(self):
         response = self.client.post(reverse('admin_login'), {
-            'username': self.admin.username,
+            'email': self.admin.email,
             'password': 'test-admin-password-91',
         })
         self.assertRedirects(response, reverse('admin_dashboard'))
 
         self.client.logout()
         response = self.client.post(reverse('admin_login'), {
-            'username': self.student.username,
+            'email': self.student.email,
             'password': 'test-student-password-91',
         })
         self.assertEqual(response.status_code, 200)
@@ -721,44 +722,110 @@ class NoticeBoardTests(TestCase):
     @override_settings(ADMIN_SIGNUP_CODE='test-signup-code')
     def test_admin_signup_requires_code_and_creates_staff_account(self):
         signup_url = reverse('admin_register')
-        self.assertEqual(self.client.get(signup_url).status_code, 200)
+        signup_page = self.client.get(signup_url)
+        self.assertEqual(signup_page.status_code, 200)
+        self.assertEqual(
+            list(signup_page.context['form'].fields),
+            ['full_name', 'email', 'password', 'signup_code'],
+        )
+        self.assertNotContains(signup_page, 'test-signup-code')
 
-        missing_code_response = self.client.post(signup_url, {
-            'username': 'blocked-admin',
-            'password1': 'Strong-Pass-723!',
-            'password2': 'Strong-Pass-723!',
-        })
+        signup_data = {
+            'full_name': 'New Administrator',
+            'email': 'new-admin@example.com',
+            'password': 'Strong-Pass-723!',
+            'signup_code': 'test-signup-code',
+        }
+
+        missing_code_response = self.client.post(
+            signup_url,
+            {
+                key: value
+                for key, value in signup_data.items()
+                if key != 'signup_code'
+            },
+        )
         self.assertEqual(missing_code_response.status_code, 200)
-        self.assertFalse(
-            get_user_model().objects.filter(username='blocked-admin').exists()
-        )
 
-        invalid_response = self.client.post(signup_url, {
-            'username': 'blocked-admin',
-            'password1': 'Strong-Pass-723!',
-            'password2': 'Strong-Pass-723!',
-            'signup_code': 'wrong-code',
-        })
-        self.assertEqual(invalid_response.status_code, 200)
-        self.assertContains(invalid_response, 'admin signup code is incorrect')
-        self.assertFalse(
-            get_user_model().objects.filter(username='blocked-admin').exists()
+        invalid_response = self.client.post(
+            signup_url,
+            {**signup_data, 'signup_code': 'wrong-code'},
         )
+        self.assertEqual(invalid_response.status_code, 200)
+        self.assertContains(invalid_response, 'admin secret code is incorrect')
         self.assertNotIn('_auth_user_id', self.client.session)
 
-        response = self.client.post(signup_url, {
-            'username': 'new-admin',
-            'password1': 'Strong-Pass-723!',
-            'password2': 'Strong-Pass-723!',
-            'signup_code': 'test-signup-code',
-        })
-        self.assertRedirects(response, reverse('admin_dashboard'))
-        admin = get_user_model().objects.get(username='new-admin')
+        response = self.client.post(
+            signup_url,
+            signup_data,
+            follow=True,
+        )
+        self.assertRedirects(response, reverse('admin_login'))
+        self.assertContains(
+            response,
+            'Administrator account created. Please sign in.',
+        )
+        admin = get_user_model().objects.get(email='new-admin@example.com')
+        self.assertEqual(admin.first_name, 'New Administrator')
         self.assertTrue(admin.is_staff)
         self.assertFalse(admin.is_superuser)
+        self.assertTrue(admin.check_password('Strong-Pass-723!'))
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+        login_response = self.client.post(reverse('admin_login'), {
+            'email': 'new-admin@example.com',
+            'password': 'Strong-Pass-723!',
+        })
+        self.assertRedirects(login_response, reverse('admin_dashboard'))
         self.assertEqual(
             str(admin.pk),
             self.client.session['_auth_user_id'],
+        )
+
+    @override_settings(ADMIN_SIGNUP_CODE='test-signup-code')
+    def test_admin_signup_rejects_duplicate_invalid_and_empty_fields(self):
+        signup_url = reverse('admin_register')
+        signup_data = {
+            'full_name': 'Another Administrator',
+            'email': 'admin@example.com',
+            'password': 'Strong-Pass-723!',
+            'signup_code': 'test-signup-code',
+        }
+
+        duplicate_response = self.client.post(signup_url, signup_data)
+        self.assertEqual(duplicate_response.status_code, 200)
+        self.assertContains(duplicate_response, 'email address is already registered')
+        self.assertNotContains(duplicate_response, 'test-signup-code')
+
+        invalid_response = self.client.post(
+            signup_url,
+            {**signup_data, 'email': 'not-an-email'},
+        )
+        self.assertEqual(invalid_response.status_code, 200)
+        self.assertContains(invalid_response, 'Enter a valid email address')
+
+        empty_response = self.client.post(signup_url, {})
+        self.assertEqual(empty_response.status_code, 200)
+        self.assertContains(empty_response, 'This field is required')
+        self.assertEqual(
+            get_user_model().objects.filter(is_staff=True).count(),
+            1,
+        )
+
+    @override_settings(ADMIN_SIGNUP_CODE='test-signup-code')
+    def test_student_cannot_open_admin_signup(self):
+        self.client.force_login(self.student)
+        response = self.client.get(
+            reverse('admin_register'),
+            follow=True,
+        )
+        self.assertEqual(
+            response.redirect_chain,
+            [(reverse('notice_list'), 302)],
+        )
+        self.assertContains(
+            response,
+            'Student accounts cannot register administrator accounts.',
         )
 
     @override_settings(ADMIN_SIGNUP_CODE=None)
@@ -768,19 +835,19 @@ class NoticeBoardTests(TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertContains(
             response,
-            'Administrator registration is currently unavailable',
+            'Admin registration is unavailable',
             status_code=503,
         )
         response = self.client.post(signup_url, {
-            'username': 'unconfigured-admin',
-            'password1': 'Strong-Pass-723!',
-            'password2': 'Strong-Pass-723!',
+            'full_name': 'Unconfigured Admin',
+            'email': 'unconfigured-admin@example.com',
+            'password': 'Strong-Pass-723!',
             'signup_code': 'anything',
         })
         self.assertEqual(response.status_code, 503)
         self.assertFalse(
             get_user_model().objects.filter(
-                username='unconfigured-admin',
+                email='unconfigured-admin@example.com',
             ).exists(),
         )
         self.client.force_login(self.admin)

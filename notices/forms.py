@@ -1,4 +1,5 @@
 
+import secrets
 import uuid
 
 from django import forms
@@ -14,7 +15,9 @@ from django.contrib.auth.password_validation import (
     MinimumLengthValidator,
     get_default_password_validators,
     password_validators_help_text_html,
+    validate_password,
 )
+from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import transaction
 from django.db.models import Q
@@ -44,13 +47,14 @@ def password_help_text_without_minimum_length():
 
 
 class AdminLoginForm(forms.Form):
-    username = forms.CharField(
-        label='Username',
-        widget=forms.TextInput(attrs={
+    email = forms.EmailField(
+        max_length=254,
+        label='Email Address',
+        widget=forms.EmailInput(attrs={
             'class': 'form-control form-control-lg',
-            'autocomplete': 'username',
+            'autocomplete': 'email',
             'autofocus': True,
-            'placeholder': 'Enter your username',
+            'placeholder': 'Enter your email address',
         }),
     )
 
@@ -71,24 +75,28 @@ class AdminLoginForm(forms.Form):
 
     def clean(self):
         cleaned_data = super().clean()
-        username = cleaned_data.get('username')
+        email = cleaned_data.get('email')
         password = cleaned_data.get('password')
 
-        if username and password:
+        if email and password:
+            matching_users = get_user_model()._default_manager.filter(
+                email__iexact=email,
+            )
+            if matching_users.count() != 1:
+                raise forms.ValidationError(
+                    'The email address or password is incorrect.'
+                )
+
+            account = matching_users.first()
             self.user = authenticate(
                 self.request,
-                username=username,
+                username=account.get_username(),
                 password=password,
             )
 
             if self.user is None:
                 raise forms.ValidationError(
-                    'The username or password is incorrect.'
-                )
-
-            if not self.user.is_active:
-                raise forms.ValidationError(
-                    'This account is inactive.'
+                    'The email address or password is incorrect.'
                 )
 
             if not self.user.is_staff:
@@ -99,57 +107,116 @@ class AdminLoginForm(forms.Form):
         return cleaned_data
 
 
-class AdminRegistrationForm(UserCreationForm):
+class AdminRegistrationForm(forms.Form):
+    full_name = forms.CharField(
+        label='Full Name',
+        max_length=120,
+        widget=forms.TextInput(attrs={
+            'class': 'form-control form-control-lg',
+            'autocomplete': 'name',
+            'placeholder': 'Enter your full name',
+        }),
+    )
+
+    email = forms.EmailField(
+        max_length=254,
+        label='Email Address',
+        widget=forms.EmailInput(attrs={
+            'class': 'form-control form-control-lg',
+            'autocomplete': 'email',
+            'placeholder': 'Enter your email address',
+        }),
+    )
+
+    password = forms.CharField(
+        label='Password',
+        strip=False,
+        widget=forms.PasswordInput(attrs={
+            'class': 'form-control form-control-lg',
+            'autocomplete': 'new-password',
+            'placeholder': 'Create a strong password',
+        }),
+        help_text=password_help_text_without_minimum_length(),
+    )
+
     signup_code = forms.CharField(
-        label='Admin signup code',
+        label='Unique Admin Secret Code',
         strip=False,
         widget=forms.PasswordInput(attrs={
             'class': 'form-control form-control-lg',
             'autocomplete': 'off',
-            'placeholder': 'Enter the admin signup code',
+            'placeholder': 'Enter your admin secret code',
         }),
     )
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields['username'].widget.attrs.update({
-            'class': 'form-control form-control-lg',
-            'autocomplete': 'username',
-            'placeholder': 'Choose a username',
-        })
-        self.fields['password1'].widget.attrs.update({
-            'class': 'form-control form-control-lg',
-            'autocomplete': 'new-password',
-            'placeholder': 'Create a password',
-        })
-        self.fields['password1'].help_text = (
-            password_help_text_without_minimum_length()
-        )
-        self.fields['password2'].widget.attrs.update({
-            'class': 'form-control form-control-lg',
-            'autocomplete': 'new-password',
-            'placeholder': 'Enter the password again',
-        })
+    def clean_full_name(self):
+        return self.cleaned_data['full_name'].strip()
 
-    class Meta(UserCreationForm.Meta):
-        model = get_user_model()
-        fields = ('username',)
+    def clean_email(self):
+        email = self.cleaned_data['email'].strip().lower()
+        if get_user_model()._default_manager.filter(
+            email__iexact=email,
+        ).exists():
+            raise forms.ValidationError(
+                'This email address is already registered.'
+            )
+        return email
+
+    def clean(self):
+        cleaned_data = super().clean()
+        password = cleaned_data.get('password')
+        if password:
+            user_model = get_user_model()
+            user = user_model(
+                email=cleaned_data.get('email', ''),
+                first_name=cleaned_data.get('full_name', ''),
+            )
+            try:
+                validate_password(password, user=user)
+            except ValidationError as error:
+                self.add_error('password', error)
+        return cleaned_data
 
     def clean_signup_code(self):
-        if not settings.ADMIN_SIGNUP_CODE:
+        configured_code = settings.ADMIN_SIGNUP_CODE
+        if not configured_code:
             raise forms.ValidationError(
                 'Admin registration is currently unavailable. '
                 'Please contact the site administrator.'
             )
         signup_code = self.cleaned_data['signup_code']
-        if signup_code != settings.ADMIN_SIGNUP_CODE:
-            raise forms.ValidationError('The admin signup code is incorrect.')
+        if not secrets.compare_digest(signup_code, configured_code):
+            raise forms.ValidationError('The admin secret code is incorrect.')
         return signup_code
 
-    def save(self, commit=True):
-        user = super().save(commit=False)
-        user.is_staff = True
-        if commit:
+    def save(self):
+        if not self.is_valid():
+            raise ValueError('Cannot save an invalid admin registration form.')
+
+        user_model = get_user_model()
+        email = self.cleaned_data['email']
+        with transaction.atomic():
+            if user_model._default_manager.filter(
+                email__iexact=email,
+            ).exists():
+                raise forms.ValidationError(
+                    'This email address is already registered.'
+                )
+
+            username = uuid.uuid4().hex
+            while user_model._default_manager.filter(
+                username=username,
+            ).exists():
+                username = uuid.uuid4().hex
+
+            user = user_model(
+                username=username,
+                email=email,
+                first_name=self.cleaned_data['full_name'],
+                is_staff=True,
+                is_superuser=False,
+            )
+            user.set_password(self.cleaned_data['password'])
             user.save()
         return user
 

@@ -1,10 +1,13 @@
-from pathlib import Path
-
-BASE_DIR = Path(__file__).resolve().parent.parent
-import dj_database_url
 import os
 import secrets
+from pathlib import Path
+
+import dj_database_url
+from dotenv import load_dotenv
 from django.core.exceptions import ImproperlyConfigured
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / '.env', override=False)
 
 DEBUG = os.environ.get('DJANGO_DEBUG', 'False').lower() in {'true', '1', 'yes'}
 IS_RENDER = os.environ.get('RENDER', '').lower() == 'true'
@@ -16,19 +19,25 @@ if not SECRET_KEY:
         )
     SECRET_KEY = secrets.token_urlsafe(50)
 
-ALLOWED_HOSTS = [
-    host.strip()
-    for host in os.environ.get(
-        'DJANGO_ALLOWED_HOSTS',
-        '127.0.0.1,localhost,digital-notice-board-839q.onrender.com',
-    ).split(',')
-    if host.strip()
-]
-CSRF_TRUSTED_ORIGINS = [
-    origin.strip()
-    for origin in os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').split(',')
-    if origin.strip()
-]
+def _csv_environment_values(name):
+    return [
+        value.strip()
+        for value in os.environ.get(name, '').split(',')
+        if value.strip()
+    ]
+
+
+ALLOWED_HOSTS = list(dict.fromkeys([
+    '127.0.0.1',
+    'localhost',
+    'digital-notice-board-839q.onrender.com',
+    'digital-notice-board-1-agnd.onrender.com',
+    *_csv_environment_values('DJANGO_ALLOWED_HOSTS'),
+]))
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([
+    'https://digital-notice-board-1-agnd.onrender.com',
+    *_csv_environment_values('DJANGO_CSRF_TRUSTED_ORIGINS'),
+]))
 SECURE_PROXY_SSL_HEADER = (
     ('HTTP_X_FORWARDED_PROTO', 'https') if IS_RENDER else None
 )

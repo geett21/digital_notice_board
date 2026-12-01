@@ -21,12 +21,14 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 python manage.py migrate
 python manage.py createsuperuser
+Copy-Item .env.example .env
+# Edit .env and set ADMIN_SIGNUP_CODE to a private value.
 python manage.py runserver
 ```
 
 If PowerShell prevents virtual-environment activation, either allow it for the current terminal with `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`, or call `.\venv\Scripts\python.exe` instead of activating it.
 
-Open the site at <http://127.0.0.1:8000/>, create a student account at <http://127.0.0.1:8000/student/register/>, and log in at <http://127.0.0.1:8000/student/login/> using the Gmail address, college code and password. Before students register, add each college and its code through the existing Django admin at <http://127.0.0.1:8000/admin/>. Students must register and log in to view notices. Staff use the separate login at <http://127.0.0.1:8000/admin-login/> or create an account at <http://127.0.0.1:8000/admin-signup/> using the configured admin signup code. Admin signup is disabled until `ADMIN_SIGNUP_CODE` is set in the process environment. Keep the terminal running while using the site.
+Open the site at <http://127.0.0.1:8000/>, create a student account at <http://127.0.0.1:8000/student/register/>, and log in at <http://127.0.0.1:8000/student/login/> using the Gmail address, college code and password. Before students register, add each college and its code through the existing Django admin at <http://127.0.0.1:8000/admin/>. Students must register and log in to view notices. Staff register at <http://127.0.0.1:8000/admin-signup/> with their full name, email, password and configured admin secret code, then sign in at <http://127.0.0.1:8000/admin-login/> using email and password. Admin signup stays disabled until `ADMIN_SIGNUP_CODE` is set in the process environment. Keep the terminal running while using the site.
 
 ## Setup on macOS or Linux
 
@@ -38,6 +40,8 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 python manage.py migrate
 python manage.py createsuperuser
+cp .env.example .env
+# Edit .env and set ADMIN_SIGNUP_CODE to a private value.
 python manage.py runserver
 ```
 
@@ -57,8 +61,8 @@ Use the same browser URLs listed above while the development server is running.
 
 ### Staff administrators
 
-- Sign in at `/admin-login/` with an active Django staff account.
-- Create an administrator account at `/admin-signup/` only if you have the admin signup code. Configure `ADMIN_SIGNUP_CODE` outside source control for deployments.
+- Sign in at `/admin-login/` with the email address and password of an active staff account.
+- Create an administrator account at `/admin-signup/` using your full name, email address, password and the private code in `ADMIN_SIGNUP_CODE`. Locally, put the value in `.env`; Render reads it from the service's Environment settings. Signup is disabled if the variable is missing. New accounts are staff accounts, not Django superusers.
 - The dashboard shows notice totals, published notices, expired notices and important notices.
 - Add or edit notices, assign each notice to a college, select the target branch (CSE, IT, BCA, ECE or all branches), set expiry dates, mark important notices, and publish or unpublish them.
 - Attachments must be genuine PDF files no larger than 10 MB.
@@ -86,12 +90,14 @@ db.sqlite3         Local SQLite database (created by migrations)
 
 - Set `DJANGO_SECRET_KEY` to a long, unique secret outside source control for persistent deployments.
 - `DJANGO_DEBUG` defaults to `False`; set it to `True` only for local development when needed.
-- Set `DJANGO_ALLOWED_HOSTS` to a comma-separated list of the production host names.
-- Set `ADMIN_SIGNUP_CODE` to a strong private value. Without it, public admin signup is disabled; existing staff logins are unaffected.
+- `ALLOWED_HOSTS` includes `127.0.0.1`, `localhost`, and both the previously configured and current Render service domains. `DJANGO_ALLOWED_HOSTS` adds comma-separated extra host names; it does not replace these defaults. The current Render domain is `digital-notice-board-1-agnd.onrender.com`.
+- `CSRF_TRUSTED_ORIGINS` includes `https://digital-notice-board-1-agnd.onrender.com`. Set `DJANGO_CSRF_TRUSTED_ORIGINS` to a comma-separated list of additional origins including the scheme (for example, `https://www.example.com`).
+- Set `ADMIN_SIGNUP_CODE` to a strong private value. For local development, copy `.env.example` to `.env` and set the value there; `.env` is ignored by Git. Never put the secret in Python, HTML, JavaScript or `.env.example`.
+- On Render, open your web service **Environment** settings, add `ADMIN_SIGNUP_CODE` with your private value, save the changes and redeploy/restart the service. Render supplies the variable to Django at startup; the local `.env` file is not deployed.
 - Set `DATABASE_URL` to the PostgreSQL connection URL in production. Locally, if `DATABASE_URL` is unset, Django continues using the existing `db.sqlite3` (or `DATABASE_PATH` if configured). Render deployments require `DATABASE_URL` so they cannot silently fall back to ephemeral SQLite.
 - For password recovery in production, configure `EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend`, `EMAIL_HOST=smtp.gmail.com`, `EMAIL_PORT=587`, `EMAIL_USE_TLS=true`, `EMAIL_USE_SSL=false`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` (a Gmail app password), and `DEFAULT_FROM_EMAIL`. Keep all credentials in environment variables.
 - `MEDIA_ROOT` defaults to the project `media/` directory. Render's application filesystem is ephemeral: attach a persistent disk mounted at `/var/data`, set `MEDIA_ROOT=/var/data/media`, and copy existing files from `media/` to that location. A persistent PostgreSQL database does not preserve uploaded PDFs. For multiple instances or a portable storage backend, use object storage instead.
-- Configure HTTPS, backups and persistent private media storage before deployment. `runserver` and the built-in media serving route are for development, not production. Use Render's PostgreSQL internal connection URL in `DATABASE_URL`, run migrations during deployment, and run `python manage.py collectstatic --noinput` as part of the build.
+- Configure HTTPS, backups and persistent private media storage before deployment. `runserver` and the built-in media serving route are for development, not production. Use Render's PostgreSQL internal connection URL in `DATABASE_URL`, run migrations during deployment, and run `python manage.py collectstatic --noinput` as part of the build. Django trusts Render's forwarded HTTPS protocol, redirects HTTP to HTTPS, and uses secure session/CSRF cookies when `RENDER=true`.
 - The secret key is generated for local development if `DJANGO_SECRET_KEY` is not set; setting the environment variable makes sessions persistent across server restarts.
 
 ### Moving the existing SQLite data to PostgreSQL
