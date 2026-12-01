@@ -71,6 +71,7 @@ INSTALLED_APPS = [
 
 
 MIDDLEWARE = [
+    'noticeboard.middleware.HostDiagnosticMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
